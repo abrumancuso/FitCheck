@@ -8,7 +8,7 @@ import { useState, useCallback, useRef, useEffect } from 'react';
 import {
   View, Text, FlatList, TouchableOpacity, Image,
   TextInput, Alert, ActivityIndicator, RefreshControl,
-  ScrollView, LayoutAnimation, Platform, UIManager,
+  ScrollView, LayoutAnimation, Platform, UIManager, Modal,
 } from 'react-native';
 
 import { Ionicons } from '@expo/vector-icons';
@@ -18,6 +18,8 @@ import { supabase } from '../config/supabaseClient';
 import { useAuth } from '../context/AuthContext';
 import { getClothingItems } from '../services/clothingService';
 import { addOutfit, getOutfits, deleteOutfit, updateOutfit } from '../services/outfitService';
+import { getUsageCounts } from '../services/accountService';
+import { getPlan } from '../constants/plans';
 import { COLORS } from '../constants/theme';
 import { useAppScale } from '../utils/responsive';
 import ScreenWrapper from '../components/ScreenWrapper';
@@ -33,7 +35,7 @@ if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental
 
 export default function OutfitsScreen({ navigation, route }) {
   const { scale, fontScale, verticalScale, width } = useAppScale();
-  const { user } = useAuth();
+  const { user, account, refreshUsageCounts } = useAuth();
   const S = (n) => scale(n);
   const FS = (n) => fontScale(n);
   const VS = (n) => verticalScale(n);
@@ -52,6 +54,7 @@ export default function OutfitsScreen({ navigation, route }) {
   const [error, setError] = useState(null);
   const [smartMatchLoading, setSmartMatchLoading] = useState(false);
   const [editingOutfit, setEditingOutfit] = useState(null);
+  const plan = getPlan(account?.plan || 'free');
 
   // Ref para preservar posiciones del edit a pesar de re-renders
   const editPositionsRef = useRef(null);
@@ -215,6 +218,32 @@ export default function OutfitsScreen({ navigation, route }) {
 
   const handleSave = async () => {
     if (selectedIds.length === 0 || !outfitName.trim()) return;
+
+    // Límite de outfits del plan (solo al crear uno nuevo)
+    if (!editingOutfit) {
+      try {
+        const counts = await getUsageCounts(user.id);
+        const limit = plan.outfitsLimit;
+        if (limit !== Infinity && counts.outfits >= limit) {
+          const msg = `Tu plan ${plan.name} permite hasta ${limit} outfits guardados. Para seguir, podés cambiar de plan.`;
+          if (Platform.OS === 'web') {
+            // eslint-disable-next-line no-alert
+            if (window.confirm(`Llegaste al límite de outfits\n\n${msg}\n\n¿Querés ver planes y créditos?`)) {
+              navigation.navigate('Account');
+            }
+          } else {
+            Alert.alert('Llegaste al límite de outfits', msg, [
+              { text: 'Ahora no', style: 'cancel' },
+              { text: 'Ver planes y créditos', onPress: () => navigation.navigate('Account') },
+            ]);
+          }
+          return;
+        }
+      } catch (_) {
+        // Si falla el conteo, no bloqueamos por error de red.
+      }
+    }
+
     try {
       if (editingOutfit) {
         await updateOutfit(editingOutfit.id, {
@@ -238,6 +267,7 @@ export default function OutfitsScreen({ navigation, route }) {
       setItemSettings({});
       setSelectedLayerId(null);
       setOutfitName('');
+      await refreshUsageCounts();
       loadData();
     } catch (_) {
       Alert.alert('Error', editingOutfit

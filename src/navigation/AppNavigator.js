@@ -1,9 +1,5 @@
 /**
  * AppNavigator — Navegación raíz
- * ===============================
- * No hay sesión  → AuthStack (Login / Register)
- * Hay sesión     → TabNavigator (Home, Wardrobe, Outfits, Profile)
- * Mientras carga → spinner
  */
 
 import { ActivityIndicator, View, StyleSheet } from 'react-native';
@@ -17,6 +13,9 @@ import LoginScreen from '../screens/LoginScreen';
 import RegisterScreen from '../screens/RegisterScreen';
 import AddClothingScreen from '../screens/AddClothingScreen';
 import OutfitDetailScreen from '../screens/OutfitDetailScreen';
+import AccountScreen from '../screens/AccountScreen';
+import AdminScreen from '../screens/AdminScreen';
+import NotificationsScreen from '../screens/NotificationsScreen';
 import TabNavigator from './TabNavigator';
 import BodyPhotoOnboarding from '../components/BodyPhotoOnboarding';
 
@@ -42,6 +41,9 @@ export default function RootNavigator() {
               <Stack.Screen name="Main" component={TabNavigator} />
               <Stack.Screen name="AddClothing" component={AddClothingScreen} />
               <Stack.Screen name="OutfitDetail" component={OutfitDetailScreen} />
+              <Stack.Screen name="Account" component={AccountScreen} />
+              <Stack.Screen name="AdminPanel" component={AdminScreen} />
+              <Stack.Screen name="Notifications" component={NotificationsScreen} />
             </>
           ) : (
             <>
@@ -52,8 +54,6 @@ export default function RootNavigator() {
         </Stack.Navigator>
       </NavigationContainer>
 
-      {/* Fuera del NavigationContainer: es un overlay, no una ruta.
-          Se desmonta solo cuando hay foto O cuando eligió "más tarde". */}
       {shouldShowBodyPhotoPrompt(user) && <BodyPhotoOnboarding />}
     </>
   );

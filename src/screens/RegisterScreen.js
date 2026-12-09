@@ -1,6 +1,5 @@
 /**
- * RegisterScreen — Registro responsive con ScreenWrapper
- * ======================================================
+ * RegisterScreen — Registro
  */
 
 import { useState } from 'react';
@@ -23,32 +22,46 @@ export default function RegisterScreen({ navigation }) {
   const [confirm, setConfirm] = useState('');
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+  const [successMsg, setSuccessMsg] = useState('');
 
   const handleRegister = async () => {
     setErrorMsg('');
+    setSuccessMsg('');
     if (!email.trim() || !password.trim() || !confirm.trim()) {
-      setErrorMsg('Completá todos los campos');
+      setErrorMsg('Completá todos los campos.');
+      return;
+    }
+    const emailOk = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
+    if (!emailOk) {
+      setErrorMsg('Ingresá un email válido.');
       return;
     }
     if (password.length < 6) {
-      setErrorMsg('La contraseña debe tener al menos 6 caracteres');
+      setErrorMsg('La contraseña debe tener al menos 6 caracteres.');
       return;
     }
     if (password !== confirm) {
-      setErrorMsg('Las contraseñas no coinciden');
+      setErrorMsg('Las contraseñas no coinciden.');
       return;
     }
+
     setLoading(true);
     try {
-      const { error } = await register(email.trim(), password);
+      const { data, error } = await register(email.trim(), password);
       if (error) throw error;
+
+      // Si Supabase pide confirmar mail, no hay sesión.
+      if (!data?.session) {
+        setSuccessMsg('Cuenta creada. Revisá tu correo para confirmar el registro y después iniciá sesión.');
+      }
     } catch (e) {
       const msgs = {
         'User already registered': 'Ya hay una cuenta con ese email. Iniciá sesión.',
-        'Password should be at least 6 characters': 'Contraseña muy débil',
-        'Invalid email': 'Email inválido',
+        'Password should be at least 6 characters': 'La contraseña es muy débil. Usá al menos 6 caracteres.',
+        'Invalid email': 'El email no es válido.',
+        'Signup requires a valid password': 'Ingresá una contraseña válida.',
       };
-      setErrorMsg(msgs[e.message] || e.message || 'No se pudo crear la cuenta');
+      setErrorMsg(msgs[e.message] || e.message || 'No se pudo crear la cuenta. Intentá de nuevo.');
     } finally {
       setLoading(false);
     }
@@ -65,7 +78,6 @@ export default function RegisterScreen({ navigation }) {
         behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
       >
         <View style={{ width: '100%' }}>
-          {/* Back button */}
           <TouchableOpacity
             style={{ position: 'absolute', top: VS(16), left: S(8), zIndex: 10, padding: S(8) }}
             onPress={() => navigation.goBack()}
@@ -80,7 +92,6 @@ export default function RegisterScreen({ navigation }) {
             Unite a FitCheck
           </Text>
 
-          {/* Email */}
           <View style={{ marginBottom: S(16) }}>
             <Text style={{ fontSize: FS(12), fontWeight: '600', color: COLORS.text, marginBottom: S(4), letterSpacing: 0.5, textTransform: 'uppercase' }}>EMAIL</Text>
             <View style={{ flexDirection: 'row', alignItems: 'center', backgroundColor: COLORS.white, borderWidth: 1, borderColor: '#E8E0D6', borderRadius: S(12), paddingHorizontal: S(16) }}>
@@ -98,7 +109,6 @@ export default function RegisterScreen({ navigation }) {
             </View>
           </View>
 
-          {/* Contraseña */}
           <View style={{ marginBottom: S(16) }}>
             <Text style={{ fontSize: FS(12), fontWeight: '600', color: COLORS.text, marginBottom: S(4), letterSpacing: 0.5, textTransform: 'uppercase' }}>CONTRASEÑA</Text>
             <View style={{ flexDirection: 'row', alignItems: 'center', backgroundColor: COLORS.white, borderWidth: 1, borderColor: '#E8E0D6', borderRadius: S(12), paddingHorizontal: S(16) }}>
@@ -115,7 +125,6 @@ export default function RegisterScreen({ navigation }) {
             </View>
           </View>
 
-          {/* Confirmar */}
           <View style={{ marginBottom: S(16) }}>
             <Text style={{ fontSize: FS(12), fontWeight: '600', color: COLORS.text, marginBottom: S(4), letterSpacing: 0.5, textTransform: 'uppercase' }}>CONFIRMAR CONTRASEÑA</Text>
             <View style={{ flexDirection: 'row', alignItems: 'center', backgroundColor: COLORS.white, borderWidth: 1, borderColor: '#E8E0D6', borderRadius: S(12), paddingHorizontal: S(16) }}>
@@ -133,23 +142,19 @@ export default function RegisterScreen({ navigation }) {
           </View>
 
           {errorMsg ? (
-            <View style={{
-              backgroundColor: '#FDECEE', borderWidth: 1, borderColor: '#E6B7BE',
-              borderRadius: S(10), padding: S(12), marginBottom: S(12),
-            }}>
-              <Text style={{ color: COLORS.primary, fontSize: FS(13), textAlign: 'center' }}>
-                {errorMsg}
-              </Text>
+            <View style={{ backgroundColor: '#FDECEE', borderWidth: 1, borderColor: '#E6B7BE', borderRadius: S(10), padding: S(12), marginBottom: S(12) }}>
+              <Text style={{ color: COLORS.primary, fontSize: FS(13), textAlign: 'center' }}>{errorMsg}</Text>
+            </View>
+          ) : null}
+
+          {successMsg ? (
+            <View style={{ backgroundColor: '#EDF7F0', borderWidth: 1, borderColor: '#B7DFC4', borderRadius: S(10), padding: S(12), marginBottom: S(12) }}>
+              <Text style={{ color: COLORS.success, fontSize: FS(13), textAlign: 'center' }}>{successMsg}</Text>
             </View>
           ) : null}
 
           <TouchableOpacity
-            style={{
-              backgroundColor: COLORS.primary, borderRadius: S(12), paddingVertical: S(16),
-              alignItems: 'center', marginTop: S(4),
-              shadowColor: COLORS.primary, shadowOffset: { width: 0, height: VS(4) },
-              shadowOpacity: 0.2, shadowRadius: FS(8), elevation: 4,
-            }}
+            style={{ backgroundColor: COLORS.primary, borderRadius: S(12), paddingVertical: S(16), alignItems: 'center', marginTop: S(4), shadowColor: COLORS.primary, shadowOffset: { width: 0, height: VS(4) }, shadowOpacity: 0.2, shadowRadius: FS(8), elevation: 4, opacity: loading ? 0.8 : 1 }}
             onPress={handleRegister}
             disabled={loading}
             activeOpacity={0.85}

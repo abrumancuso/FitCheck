@@ -730,8 +730,20 @@ function httpError(status, data) {
     return new FittingError(MENSAJE_LIMITE, 'HTTP');
   }
 
+  // Timeout del worker/modelo: mensaje claro en español.
+  if (status === 504 || /tardó demasiado|timeout/i.test(texto)) {
+    return new FittingError(
+      'El modelo tardó demasiado en responder. Probá de nuevo en unos minutos.',
+      'TIMEOUT'
+    );
+  }
+
+  // Errores técnicos: no exponer detalles internos al usuario.
+  const limpio = texto && !/token|hugging|gradio|traceback|exception/i.test(texto)
+    ? texto.slice(0, 180)
+    : '';
   return new FittingError(
-    detail ? `Error ${status}: ${texto.slice(0, 200)}` : `Error HTTP ${status}`,
+    limpio || 'No se pudo generar el probador en este momento. Probá de nuevo en unos minutos.',
     status === 401 || status === 403 ? 'UNAUTHORIZED' : 'HTTP'
   );
 }

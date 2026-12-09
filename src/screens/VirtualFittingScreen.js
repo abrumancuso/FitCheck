@@ -34,6 +34,10 @@ import { useAuth } from '../context/AuthContext';
 import { getClothingItems } from '../services/clothingService';
 import { addOutfit } from '../services/outfitService';
 import { uploadOutfitImage, removeOutfitImage } from '../services/storageService';
+import { consumeAiCredits, logApiUsage, createNotification, getNotifications, markAllNotificationsRead, getUsageCounts } from '../services/accountService';
+import { getPlan, isWatermarkForcedOff, isWatermarkForcedOn } from '../constants/plans';
+import { sendTransactionalEmail } from '../services/emailService';
+import { notifyLocal, ensureNotificationPermission } from '../services/notificationService';
 import {
   generateTryOn,
   cancelTryOn,
@@ -55,7 +59,7 @@ const LOGO = require('../../assets/icon.png');
 
 export default function VirtualFittingScreen({ navigation, route }) {
   const { scale, fontScale, verticalScale } = useAppScale();
-  const { user } = useAuth();
+  const { user, account, refreshAccount, refreshUsageCounts } = useAuth();
   const { bodyPhotoUrl, bodyPhotoVersion, changePhoto, uploading: uploadingPhoto } = useBodyPhoto();
 
   const S = (n) => scale(n);
@@ -94,8 +98,15 @@ export default function VirtualFittingScreen({ navigation, route }) {
   const [saveOutfitError, setSaveOutfitError] = useState('');
   const [outfitName, setOutfitName] = useState('');
   const [savedOutfit, setSavedOutfit] = useState(null);
+  const [banner, setBanner] = useState(null);
 
   const selectedItems = items.filter((i) => selectedIds.includes(i.id));
+  const plan = getPlan(account?.plan || 'free');
+  const watermarkEnabled = isWatermarkForcedOff(plan.id)
+    ? false
+    : isWatermarkForcedOn(plan.id)
+      ? true
+      : (account?.watermark_enabled ?? true);
 
   // ── Datos ───────────────────────────────────────────────────
 
@@ -113,6 +124,11 @@ export default function VirtualFittingScreen({ navigation, route }) {
       if (bodyPhotoUrl) setBodyUri(bodyPhotoUrl);
     }, [bodyPhotoUrl, bodyPhotoVersion])
   );
+
+  useEffect(() => {
+    // Pedimos permiso de forma amigable la primera vez que entra al probador.
+    ensureNotificationPermission().catch(() => {});
+  }, []);
 
   // Llegada desde el Armario con una prenda preseleccionada
   useEffect(() => {
@@ -132,6 +148,11 @@ export default function VirtualFittingScreen({ navigation, route }) {
     setSavedOutfit(null);
     setShowSaveOutfit(false);
     setOutfitName('');
+  };
+
+  const showBanner = (type, message) => {
+    setBanner({ type, message });
+    setTimeout(() => setBanner((current) => (current?.message === message ? null : current)), 4500);
   };
 
   // ── Foto de cuerpo ──────────────────────────────────────────
@@ -232,10 +253,31 @@ export default function VirtualFittingScreen({ navigation, route }) {
       return;
     }
 
+    const creditsNeeded = garments.length;
+    const currentCredits = account?.ai_credits_remaining ?? 0;
+    if (currentCredits < creditsNeeded) {
+      const msg = creditsNeeded === 1
+        ? 'Necesitás 1 crédito IA para generar este look.'
+        : `Necesitás ${creditsNeeded} créditos IA para generar este look (${creditsNeeded} prendas seleccionadas). Te quedan ${currentCredits}.`;
+      if (Platform.OS === 'web') {
+        // eslint-disable-next-line no-alert
+        if (window.confirm(`No te alcanzan los créditos IA\n\n${msg}\n\n¿Querés ver planes y créditos?`)) {
+          navigation.navigate('Account');
+        }
+      } else {
+        Alert.alert('No te alcanzan los créditos IA', msg, [
+          { text: 'Ahora no', style: 'cancel' },
+          { text: 'Ver planes y créditos', onPress: () => navigation.navigate('Account') },
+        ]);
+      }
+      return;
+    }
+
     impact.medium();
     clearResult();
     setStatus('working');
 
+    const startedAt = Date.now();
     try {
       // Nativo: aplanamos CADA prenda sobre blanco ANTES de encadenar.
       // Web ya lo hace dentro del servicio (compositeWhite por canvas).
@@ -264,6 +306,80 @@ export default function VirtualFittingScreen({ navigation, route }) {
       setStatus('done');
       notification.success();
 
+      // Descontar créditos SOLO en éxito.
+      try {
+        await consumeAiCredits(user.id, creditsNeeded);
+      } catch (creditErr) {
+        console.warn('[vton] no se pudieron descontar créditos:', creditErr?.message);
+      }
+      const refreshed = await refreshAccount();
+      await refreshUsageCounts();
+
+      const durationMs = Date.now() - startedAt;
+      await logApiUsage({
+        userId: user.id,
+        userEmail: user.email,
+        service: 'vton',
+        provider: 'hf-gradio',
+        units: creditsNeeded,
+        estimatedCostUsd: Number((creditsNeeded * 0.04).toFixed(2)),
+        status: 'success',
+        durationMs,
+      });
+
+      const remaining = refreshed?.ai_credits_remaining ?? Math.max(0, currentCredits - creditsNeeded);
+      await createNotification({
+        userId: user.id,
+        type: 'vton_ready',
+        title: 'Tu look ya está listo',
+        body: `La generación terminó correctamente. Ya podés verlo y guardarlo en Outfits.${remaining === 0 ? ' Te quedaste sin créditos IA.' : ''}`,
+      });
+      await notifyLocal({
+        title: 'Tu look ya está listo',
+        body: 'La generación terminó. Ya podés verlo en el Probador Virtual.',
+      });
+      showBanner('success', 'Tu look ya está listo. Podés guardarlo en Outfits.');
+
+      // Mail "look listo" (no bloquea la app)
+      sendLookReadyEmail({ to: user.email, lookName: 'Look con IA' })
+        .then(async (res) => {
+          await logApiUsage({
+            userId: user.id,
+            userEmail: user.email,
+            service: 'email',
+            provider: 'resend',
+            units: 1,
+            estimatedCostUsd: 0,
+            status: res.ok ? 'success' : 'error',
+            errorMessage: res.ok ? null : (res.error || 'No se pudo enviar el mail'),
+          });
+        })
+        .catch(() => {});
+
+      // Sin créditos: notificación interna + mail
+      if (remaining === 0) {
+        await createNotification({
+          userId: user.id,
+          type: 'credits_low',
+          title: 'Te quedaste sin créditos IA',
+          body: 'Llegaste a 0 créditos IA. Podés sumar un pack o cambiar de plan para seguir generando looks.',
+        });
+        sendCreditsLowEmail({ to: user.email, remaining: 0 })
+          .then(async (res) => {
+            await logApiUsage({
+              userId: user.id,
+              userEmail: user.email,
+              service: 'email',
+              provider: 'resend',
+              units: 1,
+              estimatedCostUsd: 0,
+              status: res.ok ? 'success' : 'error',
+              errorMessage: res.ok ? null : (res.error || 'No se pudo enviar el mail'),
+            });
+          })
+          .catch(() => {});
+      }
+
       // Sugerir prenda faltante para combinar (demostración)
       try {
         const missing = getMissingItemSuggestion(items, selectedItems);
@@ -278,10 +394,35 @@ export default function VirtualFittingScreen({ navigation, route }) {
         setStatusText('');
         return;
       }
+      const friendly = e?.message || 'No se pudo generar el probador. Intentá de nuevo.';
       setStatus('idle');
       setStatusText('');
-      setError(e?.message || 'No se pudo generar el probador');
+      setError(friendly);
       notification.error();
+      showBanner('error', 'No se pudo generar el look. No se descontaron créditos.');
+
+      const durationMs = Date.now() - startedAt;
+      await logApiUsage({
+        userId: user.id,
+        userEmail: user.email,
+        service: 'vton',
+        provider: 'hf-gradio',
+        units: creditsNeeded,
+        estimatedCostUsd: 0,
+        status: 'error',
+        errorMessage: friendly,
+        durationMs,
+      });
+      await createNotification({
+        userId: user.id,
+        type: 'vton_error',
+        title: 'No se pudo generar el look',
+        body: 'Hubo un problema al generar tu probador. No se descontaron créditos. Probá de nuevo en unos minutos.',
+      });
+      await notifyLocal({
+        title: 'No se pudo generar el look',
+        body: 'Hubo un error en el probador. No se descontaron créditos.',
+      });
     }
   };
 
@@ -357,7 +498,30 @@ export default function VirtualFittingScreen({ navigation, route }) {
 
   const defaultOutfitName = () => `Look IA - ${new Date().toLocaleDateString('es-AR')}`;
 
-  const openSaveOutfit = () => {
+  const openSaveOutfit = async () => {
+    // Validar límite de outfits antes de abrir el modal
+    try {
+      const counts = await getUsageCounts(user.id);
+      const limit = plan.outfitsLimit;
+      if (limit !== Infinity && counts.outfits >= limit) {
+        const msg = `Tu plan ${plan.name} permite hasta ${limit} outfits guardados. Para seguir, podés cambiar de plan.`;
+        if (Platform.OS === 'web') {
+          // eslint-disable-next-line no-alert
+          if (window.confirm(`Llegaste al límite de outfits\n\n${msg}\n\n¿Querés ver planes y créditos?`)) {
+            navigation.navigate('Account');
+          }
+        } else {
+          Alert.alert('Llegaste al límite de outfits', msg, [
+            { text: 'Ahora no', style: 'cancel' },
+            { text: 'Ver planes y créditos', onPress: () => navigation.navigate('Account') },
+          ]);
+        }
+        return;
+      }
+    } catch (_) {
+      // Si falla el conteo, dejamos continuar.
+    }
+
     setOutfitName(defaultOutfitName());
     setSaveOutfitError('');
     setShowSaveOutfit(true);
@@ -396,6 +560,7 @@ export default function VirtualFittingScreen({ navigation, route }) {
 
       setSavedOutfit(record);
       setShowSaveOutfit(false);
+      await refreshUsageCounts();
       notification.success();
       Alert.alert('Listo', 'El look se guardó en Outfits');
     } catch (e) {
@@ -467,12 +632,49 @@ export default function VirtualFittingScreen({ navigation, route }) {
       <View style={{ flex: 1 }}>
         {/* Header fijo */}
         <View style={{ paddingHorizontal: H_PADDING, paddingTop: VS(12), paddingBottom: S(4) }}>
-          <Text style={{ fontSize: FS(24), fontWeight: '700', color: COLORS.primary }}>
-            Probador Virtual
-          </Text>
-          <Text style={{ fontSize: FS(13), color: COLORS.textLight, marginTop: S(2) }}>
-            Probá tus prendas en tu cuerpo con IA
-          </Text>
+          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', gap: S(12) }}>
+            <View style={{ flex: 1 }}>
+              <Text style={{ fontSize: FS(24), fontWeight: '700', color: COLORS.primary }}>
+                Probador Virtual
+              </Text>
+              <Text style={{ fontSize: FS(13), color: COLORS.textLight, marginTop: S(2) }}>
+                Probá tus prendas en tu cuerpo con IA
+              </Text>
+            </View>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: S(8) }}>
+              <TouchableOpacity
+                onPress={() => navigation.navigate('Notifications')}
+                style={{ width: S(36), height: S(36), borderRadius: S(18), backgroundColor: COLORS.white, borderWidth: 1, borderColor: COLORS.border, alignItems: 'center', justifyContent: 'center' }}
+                activeOpacity={0.85}
+              >
+                <Ionicons name="notifications-outline" size={FS(18)} color={COLORS.primary} />
+              </TouchableOpacity>
+              <TouchableOpacity
+                onPress={() => navigation.navigate('Account')}
+                style={{ backgroundColor: `${COLORS.gold}22`, borderRadius: 999, paddingHorizontal: S(10), paddingVertical: S(8), borderWidth: 1, borderColor: `${COLORS.gold}55` }}
+                activeOpacity={0.85}
+              >
+                <Text style={{ fontSize: FS(11), fontWeight: '700', color: COLORS.primary }}>
+                  {account?.ai_credits_remaining ?? 0} créditos IA
+                </Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+
+          {banner ? (
+            <View style={{
+              marginTop: S(10),
+              backgroundColor: banner.type === 'error' ? '#FDECEE' : '#EDF7F0',
+              borderWidth: 1,
+              borderColor: banner.type === 'error' ? '#E6B7BE' : '#B7DFC4',
+              borderRadius: S(10),
+              padding: S(10),
+            }}>
+              <Text style={{ fontSize: FS(12), color: banner.type === 'error' ? COLORS.error : COLORS.success, textAlign: 'center' }}>
+                {banner.message}
+              </Text>
+            </View>
+          ) : null}
         </View>
 
         <ScrollView
@@ -832,32 +1034,34 @@ export default function VirtualFittingScreen({ navigation, route }) {
                   />
 
                   {/* Marca de agua — queda quemada en el PNG al compartir */}
-                  <View
-                    style={{
-                      position: 'absolute',
-                      right: S(10),
-                      bottom: S(10),
-                      flexDirection: 'row',
-                      alignItems: 'center',
-                      gap: S(6),
-                      backgroundColor: 'rgba(0,0,0,0.42)',
-                      paddingHorizontal: S(10),
-                      paddingVertical: S(5),
-                      borderRadius: 999,
-                    }}
-                  >
-                    <Image source={LOGO} style={{ width: S(14), height: S(14), borderRadius: S(7) }} />
-                    <Text
+                  {watermarkEnabled ? (
+                    <View
                       style={{
-                        color: '#fff',
-                        fontSize: FS(10),
-                        fontWeight: '700',
-                        letterSpacing: 1.2,
+                        position: 'absolute',
+                        right: S(10),
+                        bottom: S(10),
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        gap: S(6),
+                        backgroundColor: 'rgba(0,0,0,0.42)',
+                        paddingHorizontal: S(10),
+                        paddingVertical: S(5),
+                        borderRadius: 999,
                       }}
                     >
-                      FITCHECK
-                    </Text>
-                  </View>
+                      <Image source={LOGO} style={{ width: S(14), height: S(14), borderRadius: S(7) }} />
+                      <Text
+                        style={{
+                          color: '#fff',
+                          fontSize: FS(10),
+                          fontWeight: '700',
+                          letterSpacing: 1.2,
+                        }}
+                      >
+                        FITCHECK
+                      </Text>
+                    </View>
+                  ) : null}
                 </View>
               </ViewShot>
 
