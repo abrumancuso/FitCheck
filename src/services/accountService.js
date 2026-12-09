@@ -11,6 +11,52 @@ const ACCOUNT_TABLE = 'user_accounts';
 const LOGS_TABLE = 'api_usage_logs';
 const NOTIF_TABLE = 'user_notifications';
 
+// Fallback local para demo/final cuando la migración SQL todavía no se ejecutó.
+// No reemplaza Supabase: solo evita bloquear la demo si la tabla/RPC no existe.
+const localAccounts = new Map();
+
+const isMissingBackendError = (error) => {
+  const msg = String(error?.message || '').toLowerCase();
+  const code = String(error?.code || '');
+  return (
+    code === '42P01' || // relation does not exist
+    code === 'PGRST202' || // function not found
+    code === 'PGRST204' ||
+    msg.includes('relation') && msg.includes('does not exist') ||
+    msg.includes('could not find the function') ||
+    msg.includes('schema cache') ||
+    msg.includes('does not exist')
+  );
+};
+
+const makeLocalAccount = (user, planId = 'free') => {
+  const now = new Date().toISOString();
+  return {
+    id: `local-${user.id}`,
+    user_id: user.id,
+    email: user.email || null,
+    created_at: now,
+    updated_at: now,
+    ...PLAN_DEFAULTS(planId),
+  };
+};
+
+const getLocalAccount = (userOrId, email) => {
+  const userId = typeof userOrId === 'string' ? userOrId : userOrId?.id;
+  if (!userId) return null;
+  if (!localAccounts.has(userId)) {
+    localAccounts.set(userId, makeLocalAccount({ id: userId, email: email || null }, 'free'));
+  }
+  return localAccounts.get(userId);
+};
+
+const setLocalAccount = (userId, patch) => {
+  const current = getLocalAccount(userId);
+  const next = { ...current, ...patch, updated_at: new Date().toISOString() };
+  localAccounts.set(userId, next);
+  return next;
+};
+
 const PLAN_DEFAULTS = (planId = 'free') => {
   const plan = getPlan(planId);
   return {
@@ -34,7 +80,13 @@ export async function ensureUserAccount(user) {
     .eq('user_id', user.id)
     .maybeSingle();
 
-  if (selectError) throw selectError;
+  if (selectError) {
+    if (isMissingBackendError(selectError)) {
+      console.warn('[account] usando cuenta local de demo (faltó correr la migración SQL):', selectError.message);
+      return getLocalAccount(user, user.email);
+    }
+    throw selectError;
+  }
   if (existing) {
     // Si el mail cambió o quedó vacío, lo sincronizamos.
     if (user.email && existing.email !== user.email) {
@@ -63,12 +115,19 @@ export async function ensureUserAccount(user) {
 
   // Si el trigger lo creó en paralelo, leemos la fila.
   if (insertError) {
+    if (isMissingBackendError(insertError)) {
+      console.warn('[account] usando cuenta local de demo (faltó correr la migración SQL):', insertError.message);
+      return getLocalAccount(user, user.email);
+    }
     const { data: fallback, error: fallbackError } = await supabase
       .from(ACCOUNT_TABLE)
       .select('*')
       .eq('user_id', user.id)
       .maybeSingle();
-    if (fallbackError) throw fallbackError;
+    if (fallbackError) {
+      if (isMissingBackendError(fallbackError)) return getLocalAccount(user, user.email);
+      throw fallbackError;
+    }
     return fallback;
   }
 
@@ -82,7 +141,10 @@ export async function getUserAccount(userId) {
     .select('*')
     .eq('user_id', userId)
     .maybeSingle();
-  if (error) throw error;
+  if (error) {
+    if (isMissingBackendError(error)) return getLocalAccount(userId);
+    throw error;
+  }
   return data;
 }
 
@@ -118,7 +180,19 @@ export async function consumeAiCredits(userId, units = 1) {
     p_user_id: userId,
     p_units: units,
   });
-  if (error) throw normalizeAccountError(error, 'No tenés créditos IA suficientes.');
+  if (error) {
+    if (isMissingBackendError(error)) {
+      const acc = getLocalAccount(userId);
+      const remaining = Number(acc?.ai_credits_remaining || 0);
+      if (remaining < units) throw new Error('No tenés créditos IA suficientes para esta acción.');
+      const next = setLocalAccount(userId, {
+        ai_credits_remaining: remaining - units,
+        ai_credits_used: Number(acc?.ai_credits_used || 0) + units,
+      });
+      return { remaining: next.ai_credits_remaining, used: next.ai_credits_used };
+    }
+    throw normalizeAccountError(error, 'No tenés créditos IA suficientes.');
+  }
   return data;
 }
 
@@ -127,7 +201,19 @@ export async function consumeBgRemovals(userId, units = 1) {
     p_user_id: userId,
     p_units: units,
   });
-  if (error) throw normalizeAccountError(error, 'No tenés recortes de fondo disponibles.');
+  if (error) {
+    if (isMissingBackendError(error)) {
+      const acc = getLocalAccount(userId);
+      const remaining = Number(acc?.bg_removals_remaining || 0);
+      if (remaining < units) throw new Error('No tenés recortes de fondo disponibles.');
+      const next = setLocalAccount(userId, {
+        bg_removals_remaining: remaining - units,
+        bg_removals_used: Number(acc?.bg_removals_used || 0) + units,
+      });
+      return { remaining: next.bg_removals_remaining, used: next.bg_removals_used };
+    }
+    throw normalizeAccountError(error, 'No tenés recortes de fondo disponibles.');
+  }
   return data;
 }
 
@@ -149,7 +235,10 @@ export async function changePlan(userId, planId) {
     .eq('user_id', userId)
     .select()
     .single();
-  if (error) throw error;
+  if (error) {
+    if (isMissingBackendError(error)) return setLocalAccount(userId, update);
+    throw error;
+  }
   return data;
 }
 
@@ -165,7 +254,14 @@ export async function addCreditPack(userId, creditsToAdd) {
     .eq('user_id', userId)
     .select()
     .single();
-  if (error) throw error;
+  if (error) {
+    if (isMissingBackendError(error)) {
+      return setLocalAccount(userId, {
+        ai_credits_remaining: Number(account.ai_credits_remaining || 0) + creditsToAdd,
+      });
+    }
+    throw error;
+  }
   return data;
 }
 
@@ -176,7 +272,10 @@ export async function setWatermarkEnabled(userId, enabled) {
     .eq('user_id', userId)
     .select()
     .single();
-  if (error) throw error;
+  if (error) {
+    if (isMissingBackendError(error)) return setLocalAccount(userId, { watermark_enabled: !!enabled });
+    throw error;
+  }
   return data;
 }
 
