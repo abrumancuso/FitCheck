@@ -13,6 +13,7 @@ import {
   ScrollView,
   RefreshControl,
   Alert,
+  Platform,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useFocusEffect } from '@react-navigation/native';
@@ -86,20 +87,27 @@ export default function WardrobeScreen({ navigation }) {
 
   const handleDelete = (item) => {
     impact.light();
+    const doDelete = async () => {
+      try {
+        await deleteClothingItem(user.id, item.id);
+        loadItems();
+      } catch (e) {
+        const msg = e?.message || 'No se pudo eliminar';
+        if (Platform.OS === 'web') window.alert(msg); else Alert.alert('Error', msg);
+      }
+    };
+
+    // En react-native-web Alert.alert con botones es un no-op:
+    // sin esto, eliminar una prenda en la web no hacía nada.
+    if (Platform.OS === 'web') {
+      // eslint-disable-next-line no-alert
+      if (window.confirm(`¿Eliminar ${item.category}?`)) doDelete();
+      return;
+    }
+
     Alert.alert('Eliminar prenda', `Eliminar ${item.category}?`, [
       { text: 'Cancelar', style: 'cancel' },
-      {
-        text: 'Eliminar',
-        style: 'destructive',
-        onPress: async () => {
-          try {
-            await deleteClothingItem(user.id, item.id);
-            loadItems();
-          } catch (_) {
-            Alert.alert('Error', 'No se pudo eliminar');
-          }
-        },
-      },
+      { text: 'Eliminar', style: 'destructive', onPress: doDelete },
     ]);
   };
 

@@ -173,18 +173,27 @@ export default function OutfitsScreen({ navigation, route }) {
   };
 
   const handleDeleteOutfit = (outfit) => {
+    const doDelete = async () => {
+      try {
+        await deleteOutfit(user.id, outfit.id);
+        loadData();
+      } catch (e) {
+        const msg = e?.message || 'No se pudo eliminar';
+        if (Platform.OS === 'web') window.alert(msg); else Alert.alert('Error', msg);
+      }
+    };
+
+    // En react-native-web Alert.alert con botones es un no-op:
+    // sin esto, eliminar un outfit en la web no hacía nada.
+    if (Platform.OS === 'web') {
+      // eslint-disable-next-line no-alert
+      if (window.confirm(`¿Eliminar ${outfit.name}?`)) doDelete();
+      return;
+    }
+
     Alert.alert('Eliminar outfit', `Eliminar ${outfit.name}?`, [
       { text: 'Cancelar', style: 'cancel' },
-      {
-        text: 'Eliminar', style: 'destructive', onPress: async () => {
-          try {
-            await deleteOutfit(user.id, outfit.id);
-            loadData();
-          } catch (_) {
-            Alert.alert('Error', 'No se pudo eliminar');
-          }
-        },
-      },
+      { text: 'Eliminar', style: 'destructive', onPress: doDelete },
     ]);
   };
 
@@ -251,15 +260,15 @@ export default function OutfitsScreen({ navigation, route }) {
           itemIds: selectedIds,
           itemSettings,
         });
-        Alert.alert('Listo', 'Outfit actualizado');
       } else {
         await addOutfit(user.id, {
           name: outfitName.trim(),
           itemIds: selectedIds,
           itemSettings,
         });
-        Alert.alert('Listo', 'Outfit guardado');
       }
+      if (Platform.OS === 'web') window.alert(editingOutfit ? 'Outfit actualizado' : 'Outfit guardado');
+      else Alert.alert('Listo', editingOutfit ? 'Outfit actualizado' : 'Outfit guardado');
       notification.success();
       setMode('list');
       setEditingOutfit(null);
@@ -269,10 +278,11 @@ export default function OutfitsScreen({ navigation, route }) {
       setOutfitName('');
       await refreshUsageCounts();
       loadData();
-    } catch (_) {
-      Alert.alert('Error', editingOutfit
+    } catch (e) {
+      const msg = e?.message || (editingOutfit
         ? 'No se pudo actualizar el outfit'
         : 'No se pudo guardar el outfit');
+      if (Platform.OS === 'web') window.alert(msg); else Alert.alert('Error', msg);
     }
   };
 

@@ -36,7 +36,7 @@ import { addOutfit } from '../services/outfitService';
 import { uploadOutfitImage, removeOutfitImage } from '../services/storageService';
 import { consumeAiCredits, logApiUsage, createNotification, getNotifications, markAllNotificationsRead, getUsageCounts } from '../services/accountService';
 import { getPlan, isWatermarkForcedOff, isWatermarkForcedOn } from '../constants/plans';
-import { sendTransactionalEmail } from '../services/emailService';
+import { sendLookReadyEmail, sendCreditsLowEmail } from '../services/emailService';
 import { notifyLocal, ensureNotificationPermission } from '../services/notificationService';
 import {
   generateTryOn,
@@ -55,7 +55,7 @@ import MissingItemSuggestionModal from '../components/MissingItemSuggestionModal
 import SaveOutfitModal from '../components/SaveOutfitModal';
 import { impact, notification, selection } from '../utils/haptics';
 
-const LOGO = require('../../assets/icon.png');
+const LOGO = require('../../assets/logo.png');
 
 export default function VirtualFittingScreen({ navigation, route }) {
   const { scale, fontScale, verticalScale } = useAppScale();
@@ -856,16 +856,12 @@ export default function VirtualFittingScreen({ navigation, route }) {
                       if (isSelected) {
                         setSelectedIds((prev) => prev.filter((x) => x !== item.id));
                       } else if (!isTryOnSupported(item.category)) {
-                        Alert.alert(
-                          'Prenda no compatible',
-                          'El probador viste ropa (arriba, abajo y vestidos). Los zapatos y accesorios no se pueden poner con IA: el modelo los dibujaría como ropa.'
-                        );
+                        const msg = 'El probador viste ropa (arriba, abajo y vestidos). Los zapatos y accesorios no se pueden poner con IA: el modelo los dibujaría como ropa.';
+                        if (Platform.OS === 'web') window.alert(msg); else Alert.alert('Prenda no compatible', msg);
                         return;
                       } else if (selectedIds.length >= MAX_TRY_ON_GARMENTS) {
-                        Alert.alert(
-                          `Máximo ${MAX_TRY_ON_GARMENTS}`,
-                          `El probador encadena hasta ${MAX_TRY_ON_GARMENTS} prendas por vez.`
-                        );
+                        const msg = `El probador encadena hasta ${MAX_TRY_ON_GARMENTS} prendas por vez.`;
+                        if (Platform.OS === 'web') window.alert(msg); else Alert.alert(`Máximo ${MAX_TRY_ON_GARMENTS}`, msg);
                         return;
                       } else {
                         setSelectedIds((prev) => [...prev, item.id]);
